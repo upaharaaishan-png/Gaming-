@@ -1,1 +1,201 @@
-hi
+#!/bin/bash
+# SA-MP Server Auto-Installer Script for VPS
+# Compatible with Ubuntu 20.04/22.04 and Debian 11/12
+
+set -e
+
+echo "=========================================="
+echo "   SA-MP Server Auto-Installer"
+echo "   For Ubuntu/Debian VPS"
+echo "=========================================="
+echo ""
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Check if running as root
+if [ "$EUID" -ne 0 ]; then 
+    echo -e "${RED}Error: Please run as root (use sudo)${NC}"
+    exit 1
+fi
+
+# Get server IP
+SERVER_IP=$(curl -s ifconfig.me || echo "YOUR_SERVER_IP")
+
+echo -e "${YELLOW}Step 1: Updating system packages...${NC}"
+apt-get update -y > /dev/null 2>&1
+apt-get upgrade -y > /dev/null 2>&1
+echo -e "${GREEN}✓ System updated${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 2: Installing required packages...${NC}"
+apt-get install -y wget tar nano screen curl net-tools > /dev/null 2>&1
+echo -e "${GREEN}✓ Packages installed${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 3: Installing 32-bit libraries...${NC}"
+dpkg --add-architecture i386 > /dev/null 2>&1
+apt-get update > /dev/null 2>&1
+apt-get install -y libc6:i386 libncurses5:i386 libstdc++6:i386 > /dev/null 2>&1 || apt-get install -y lib32gcc1 lib32stdc++6 > /dev/null 2>&1
+echo -e "${GREEN}✓ 32-bit libraries installed${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 4: Creating server directory...${NC}"
+mkdir -p /home/samp-server
+cd /home/samp-server
+echo -e "${GREEN}✓ Directory created at /home/samp-server${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 5: Downloading SA-MP Server...${NC}"
+if [ -f "samp037svr_R2-1.tar.gz" ]; then
+    rm samp037svr_R2-1.tar.gz
+fi
+wget -q https://files.sa-mp.com/samp037svr_R2-1.tar.gz
+echo -e "${GREEN}✓ Downloaded SA-MP 0.3.7 R2-1${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 6: Extracting files...${NC}"
+tar -xzf samp037svr_R2-1.tar.gz
+rm samp037svr_R2-1.tar.gz
+echo -e "${GREEN}✓ Files extracted${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 7: Setting permissions...${NC}"
+chmod +x samp03svr
+chmod +x announce
+chmod +x samp-npc
+echo -e "${GREEN}✓ Permissions set${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 8: Configuring firewall...${NC}"
+if command -v ufw &> /dev/null; then
+    ufw allow 7777/tcp > /dev/null 2>&1
+    ufw allow 7777/udp > /dev/null 2>&1
+    ufw allow 22/tcp > /dev/null 2>&1
+    echo "y" | ufw enable > /dev/null 2>&1
+else
+    iptables -A INPUT -p tcp --dport 7777 -j ACCEPT
+    iptables -A INPUT -p udp --dport 7777 -j ACCEPT
+fi
+echo -e "${GREEN}✓ Firewall configured (Port 7777 opened)${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 9: Creating server.cfg...${NC}"
+cat > server.cfg << 'EOF'
+echo Executing Server Config...
+lanmode 0
+rcon_password ChangeThisPassword123
+maxplayers 50
+port 7777
+hostname My SA-MP Server
+gamemode0 grandlarc 1
+filterscripts
+plugins
+announce 0
+query 1
+weburl www.sa-mp.com
+maxnpc 0
+onfoot_rate 40
+incar_rate 40
+weapon_rate 40
+stream_distance 300.0
+stream_rate 1000
+lagcompmode 1
+EOF
+echo -e "${GREEN}✓ server.cfg created${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 10: Creating start script...${NC}"
+cat > /usr/local/bin/samp-start << 'EOF'
+#!/bin/bash
+cd /home/samp-server
+screen -dmS samp ./samp03svr
+echo "SA-MP Server started in screen session 'samp'"
+echo "Use: screen -r samp  to view console"
+EOF
+chmod +x /usr/local/bin/samp-start
+
+cat > /usr/local/bin/samp-stop << 'EOF'
+#!/bin/bash
+screen -S samp -X quit 2>/dev/null || killall samp03svr
+echo "SA-MP Server stopped"
+EOF
+chmod +x /usr/local/bin/samp-stop
+
+cat > /usr/local/bin/samp-restart << 'EOF'
+#!/bin/bash
+samp-stop
+sleep 2
+samp-start
+echo "SA-MP Server restarted"
+EOF
+chmod +x /usr/local/bin/samp-restart
+
+cat > /usr/local/bin/samp-status << 'EOF'
+#!/bin/bash
+if screen -list | grep -q "samp"; then
+    echo "SA-MP Server is RUNNING"
+    echo "Players online:"
+    cat /home/samp-server/samp.ban 2>/dev/null | head -5
+else
+    echo "SA-MP Server is STOPPED"
+fi
+EOF
+chmod +x /usr/local/bin/samp-status
+
+echo -e "${GREEN}✓ Start/Stop/Restart commands created${NC}"
+
+echo ""
+echo -e "${YELLOW}Step 11: Creating systemd service...${NC}"
+cat > /etc/systemd/system/samp-server.service << 'EOF'
+[Unit]
+Description=SA-MP Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/samp-server
+ExecStart=/home/samp-server/samp03svr
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload > /dev/null 2>&1
+systemctl enable samp-server > /dev/null 2>&1
+echo -e "${GREEN}✓ Systemd service created${NC}"
+
+echo ""
+echo "=========================================="
+echo -e "${GREEN}   INSTALLATION COMPLETE!${NC}"
+echo "=========================================="
+echo ""
+echo -e "Server Location: ${YELLOW}/home/samp-server${NC}"
+echo -e "Config File:     ${YELLOW}/home/samp-server/server.cfg${NC}"
+echo -e "Server IP:       ${YELLOW}$SERVER_IP:7777${NC}"
+echo ""
+echo "Quick Commands:"
+echo "  samp-start    - Start server"
+echo "  samp-stop     - Stop server"
+echo "  samp-restart  - Restart server"
+echo "  samp-status   - Check status"
+echo ""
+echo "Or use systemd:"
+echo "  systemctl start samp-server"
+echo "  systemctl stop samp-server"
+echo "  systemctl status samp-server"
+echo ""
+echo -e "${YELLOW}IMPORTANT: Edit server.cfg and change rcon_password!${NC}"
+echo "  nano /home/samp-server/server.cfg"
+echo ""
+echo "To view server console:"
+echo "  screen -r samp"
+echo "To detach from console: Ctrl+A then D"
+echo ""
+echo "=========================================="
